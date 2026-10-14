@@ -1,6 +1,6 @@
 /* CuentasCRM Service Worker — offline cache. 2026-09-24: solo borra SUS caches (GitHub Pages comparte origen con Caja, Admin, Costos, Pagos y Toppers). */
-const CACHE = 'cuentascrm-v8';
-const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'cuentascrm-v9';
+const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'fecha-dmy.js', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
