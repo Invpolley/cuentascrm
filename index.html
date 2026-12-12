@@ -171,18 +171,15 @@ input,select{font-family:inherit}
 <script>
 /* ============ MODELO DE DATOS ============ */
 const KEY='cuentascrm_v1';
-const APP_VERSION='1.2.4';
+const APP_VERSION='1.2.3';
 const PAISES={BR:{f:'🇧🇷',n:'Brasil',cur:'BRL'},VE:{f:'🇻🇪',n:'Venezuela',cur:'VES'},US:{f:'🇺🇸',n:'USA',cur:'USD'}};
 const CATCOLOR={'Alimentación':'#3D7BFF','Tecnología':'#2ECC71','Viajes':'#F4C145','Servicios':'#A66BFF',
   'Salud':'#FF5C6C','Transporte':'#19C3D6','Entretenimiento':'#FF8A3D','Compras':'#E85FB0','Otros':'#8FA3C4'};
 const CURSYM={USD:'$',BRL:'R$',VES:'Bs'};
 
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function r2(n){const v=Math.round((Number(n)||0)*100)/100;return Object.is(v,-0)?0:v;}
-function localISO(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
-function isoIn(days,past){const d=new Date();d.setDate(d.getDate()+(past?-Math.abs(days):days));return localISO(d);}
+function isoIn(days,past){const d=new Date();d.setDate(d.getDate()+(past?-Math.abs(days):days));return d.toISOString().slice(0,10);}
 function mv(pais,moneda,monto,comercio,categoria,daysAgo){const d=new Date();d.setDate(d.getDate()-daysAgo);
-  return {date:localISO(d),pais,moneda,monto,comercio,categoria};}
+  return {date:d.toISOString().slice(0,10),pais,moneda,monto,comercio,categoria};}
 
 const seed={
   pin:null, divisa:'USD', collapsed:{},
@@ -211,24 +208,19 @@ function load(){try{const s=JSON.parse(localStorage.getItem(KEY));if(s){s.pagos=
 function save(){localStorage.setItem(KEY,JSON.stringify(DB));}
 
 /* ============ CONVERSIÓN DE DIVISA ============ */
-function rateUsd(cur){return cur==='USD'?1:(Number(DB.tasas[cur])>0?Number(DB.tasas[cur]):0);}
-function conv(amount,from,to){const rFrom=rateUsd(from),rTo=rateUsd(to);if(!(rTo>0))return 0;const usd=(Number(amount)||0)*rFrom;return usd/rTo;}
+function rateUsd(cur){return cur==='USD'?1:(DB.tasas[cur]||0);}
+function conv(amount,from,to){const usd=amount*rateUsd(from);return usd/rateUsd(to);}
 function inView(amount,from){return conv(amount,from,DB.divisa);}
 function fmt(amount,cur){
-  const n=r2(amount);
+  const n=Math.round(amount*100)/100;
   const s=Math.abs(n).toLocaleString('es',{minimumFractionDigits:cur==='VES'?0:2,maximumFractionDigits:cur==='VES'?0:2});
-  return (n<0?'-':'')+(CURSYM[cur]||cur)+' '+s;
+  return (n<0?'-':'')+CURSYM[cur]+' '+s;
 }
 
 /* ============ ALERTAS ============ */
 function daysTo(iso){if(!iso)return null;const d=new Date(iso+'T00:00:00');const t=new Date();t.setHours(0,0,0,0);
   return Math.round((d-t)/86400000);}
 function sem(iso){const d=daysTo(iso);if(d===null)return null;if(d<=2)return 'red';if(d<=5)return 'yellow';return 'green';}
-function vencTxt(d){
-  if(d<0){const k=Math.abs(d);return 'venció hace '+k+(k===1?' día':' días');}
-  if(d===0)return 'vence hoy';
-  return 'vence en '+d+(d===1?' día':' días');
-}
 function activeAlerts(){
   return DB.cuentas.filter(c=>c.tipo==='tarjeta'&&c.venc&&c.total>0&&!DB.pagados.includes(c.id+'|'+c.venc))
     .map(c=>({c,d:daysTo(c.venc),sem:sem(c.venc)}))
@@ -240,7 +232,7 @@ function activeAlerts(){
 function ymNow(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
 function mesTrabajo(){return DB.workMonth||ymNow();}
 function mesLabel(ym){const a=ym.split('-');return new Date(a[0],a[1]-1,1).toLocaleDateString('es',{month:'long',year:'numeric'});}
-function isoToday(){return localISO(new Date());}
+function isoToday(){return new Date().toISOString().slice(0,10);}
 function changeMonth(delta){let a=mesTrabajo().split('-').map(Number);let y=a[0],m=a[1]+delta;if(m<1){m=12;y--;}if(m>12){m=1;y++;}DB.workMonth=y+'-'+String(m).padStart(2,'0');save();renderAll();}
 function facturaDeMes(card,ym){
   const ps=DB.pagos.filter(p=>p.cuenta_id===card.id&&p.mes===ym);
@@ -248,69 +240,47 @@ function facturaDeMes(card,ym){
   if(card.tipo==='tarjeta'&&card.venc&&card.venc.slice(0,7)===ym)return {total:card.total,min:card.min};
   return null;
 }
-function pagadoDeMes(card,ym){return r2(DB.pagos.filter(p=>p.cuenta_id===card.id&&p.mes===ym).reduce((s,p)=>s+(Number(p.monto)||0),0));}
-function mesResumen(ym){ym=ym||mesTrabajo();let facturado=0,pagado=0,pend=0;
-  DB.cuentas.forEach(c=>{
-    const fac=facturaDeMes(c,ym);
-    const pagCard=pagadoDeMes(c,ym);
-    const facTot=fac?(Number(fac.total)||0):0;
-    if(fac)facturado+=inView(facTot,c.moneda);
-    pagado+=inView(pagCard,c.moneda);
-    if(facTot>0)pend+=inView(Math.max(0,r2(facTot-pagCard)),c.moneda);
-  });
-  return {facturado:r2(facturado),pagado:r2(pagado),pend:r2(pend)};}
-function registrarPago(id,monto,tipo,targetYm){
-  const c=DB.cuentas.find(x=>x.id===id);
-  monto=r2(monto);
-  if(!c||!(monto>0))return;
-  const ym=targetYm||(c.venc?c.venc.slice(0,7):ymNow());
+function pagadoDeMes(card,ym){return DB.pagos.filter(p=>p.cuenta_id===card.id&&p.mes===ym).reduce((s,p)=>s+p.monto,0);}
+function mesResumen(ym){ym=ym||mesTrabajo();let facturado=0,pagado=0;
+  DB.cuentas.forEach(c=>{const fac=facturaDeMes(c,ym);if(fac)facturado+=inView(fac.total,c.moneda);pagado+=inView(pagadoDeMes(c,ym),c.moneda);});
+  return {facturado,pagado,pend:Math.max(0,facturado-pagado)};}
+function registrarPago(id,monto,tipo){
+  const c=DB.cuentas.find(x=>x.id===id);if(!c||monto<=0)return;
+  const ym=mesTrabajo();
   const prev=DB.pagos.filter(p=>p.cuenta_id===id&&p.mes===ym);
-  const snapT=prev.length?prev[0].facturaTotal:(c.total||0);
-  const snapM=prev.length?prev[0].facturaMin:(c.min||0);
-  const esCicloActual=!c.venc||c.venc.slice(0,7)===ym;
-  let deltaSaldo=0,deltaTotal=0,prevMin=c.min||0;
-  if(esCicloActual){
-    const oldSaldo=r2(c.saldo||0),oldTotal=r2(c.total||0);
-    c.saldo=r2(Math.max(0,oldSaldo-monto));
-    c.total=r2(Math.max(0,oldTotal-monto));
-    deltaSaldo=r2(oldSaldo-c.saldo);
-    deltaTotal=r2(oldTotal-c.total);
-    c.min=c.total<=0?0:r2(Math.max(0,(c.min||0)-monto));
-    if(c.total<=0&&c.venc&&!DB.pagados.includes(c.id+'|'+c.venc))DB.pagados.push(c.id+'|'+c.venc);
-  }
-  DB.pagos.push({id:Date.now(),cuenta_id:id,mes:ym,monto,moneda:c.moneda,fecha:isoToday(),tipo,
-    facturaTotal:snapT,facturaMin:snapM,deltaSaldo,deltaTotal,prevMin,vencSnap:esCicloActual?(c.venc||null):null});
+  const snapT=prev.length?prev[0].facturaTotal:c.total;
+  const snapM=prev.length?prev[0].facturaMin:c.min;
+  DB.pagos.push({id:Date.now(),cuenta_id:id,mes:ym,monto,moneda:c.moneda,fecha:isoToday(),tipo,facturaTotal:snapT,facturaMin:snapM});
+  c.saldo=Math.max(0,(c.saldo||0)-monto);
+  c.total=Math.max(0,(c.total||0)-monto);
+  if(c.total<=0){c.min=0;if(c.venc&&!DB.pagados.includes(c.id+'|'+c.venc))DB.pagados.push(c.id+'|'+c.venc);}
   save();
 }
-function openPago(id,targetYm){
+function openPago(id){
   const c=DB.cuentas.find(x=>x.id===id);if(!c)return;
-  const ym=targetYm||(c.venc?c.venc.slice(0,7):ymNow());
-  const fac=facturaDeMes(c,ym);
-  const total=r2(fac?fac.total:(c.total||0));
-  const pagado=pagadoDeMes(c,ym);
-  const pend=r2(Math.max(0,total-pagado));
-  const minRest=r2((!c.venc||c.venc.slice(0,7)===ym)?(c.min||0):Math.max(0,(fac?fac.min:0)-pagado));
-  const ymArg=esc(ym);
+  const ym=mesTrabajo();const fac=facturaDeMes(c,ym);
+  const total=fac?fac.total:(c.total||0);const min=fac?fac.min:(c.min||0);
+  const pagado=pagadoDeMes(c,ym);const pend=Math.max(0,total-pagado);
   document.getElementById('sheet').innerHTML=`
-    <h2>💳 Pagar · ${esc(c.nombre)}</h2>
-    <p class="muted" style="font-size:12px;margin:0 0 12px">Mes de factura: <b style="text-transform:capitalize">${mesLabel(ym)}</b></p>
+    <h2>💳 Pagar · ${c.nombre}</h2>
+    <p class="muted" style="font-size:12px;margin:0 0 12px">Mes de trabajo: <b style="text-transform:capitalize">${mesLabel(ym)}</b></p>
     <div class="card" style="padding:10px 12px;margin-bottom:12px">
       <div class="ocrline">Factura del mes<span style="margin-left:auto;font-weight:700">${fmt(total,c.moneda)}</span></div>
-      <div class="ocrline">Pago mínimo restante<span style="margin-left:auto;font-weight:700">${fmt(minRest,c.moneda)}</span></div>
+      <div class="ocrline">Pago mínimo<span style="margin-left:auto;font-weight:700">${fmt(min,c.moneda)}</span></div>
       <div class="ocrline">Ya pagado<span style="margin-left:auto;font-weight:700">${fmt(pagado,c.moneda)}</span></div>
       <div class="ocrline">Pendiente<span style="margin-left:auto;font-weight:800;color:var(--accent)">${fmt(pend,c.moneda)}</span></div>
     </div>
     <div class="two">
-      <button class="btn" onclick="doPago(${id},${pend},'total','${ymArg}')">Pagar total</button>
-      <button class="btn ghost" onclick="doPago(${id},${r2(Math.min(minRest,pend))},'minimo','${ymArg}')">Pagar mínimo</button>
+      <button class="btn" onclick="doPago(${id},${pend},'total')">Pagar total</button>
+      <button class="btn ghost" onclick="doPago(${id},${Math.min(min,pend)},'minimo')">Pagar mínimo</button>
     </div>
-    <div class="fld" style="margin-top:12px"><label>Otro monto (${esc(c.moneda)})</label><input id="pagoMonto" type="number" step="0.01" inputmode="decimal" placeholder="0"></div>
-    <button class="btn" onclick="doPagoLibre(${id},'${ymArg}')">✓ Registrar pago</button>
+    <div class="fld" style="margin-top:12px"><label>Otro monto (${c.moneda})</label><input id="pagoMonto" type="number" inputmode="decimal" placeholder="0"></div>
+    <button class="btn" onclick="doPagoLibre(${id})">✓ Registrar pago</button>
     <button class="btn ghost" onclick="closeSheet()">Cancelar</button>`;
   openSheet();
 }
-function doPago(id,monto,tipo,ym){if(!(monto>0)){toast('Nada pendiente por pagar');return;}registrarPago(id,monto,tipo,ym);closeSheet();renderAll();toast('Pago registrado ✓');}
-function doPagoLibre(id,ym){const v=parseFloat(String(document.getElementById('pagoMonto').value||'').replace(',','.'))||0;if(!(v>0)){toast('Escribe un monto');return;}registrarPago(id,v,'parcial',ym);closeSheet();renderAll();toast('Pago registrado ✓');}
+function doPago(id,monto,tipo){if(monto<=0){toast('Nada pendiente por pagar');return;}registrarPago(id,monto,tipo);closeSheet();renderAll();toast('Pago registrado ✓');}
+function doPagoLibre(id){const v=parseFloat(document.getElementById('pagoMonto').value)||0;if(v<=0){toast('Escribe un monto');return;}registrarPago(id,v,'parcial');closeSheet();renderAll();toast('Pago registrado ✓');}
 
 /* ============ HEADER ============ */
 function totalLiquidez(){return DB.cuentas.filter(c=>c.tipo==='banco').reduce((s,c)=>s+inView(c.saldo,c.moneda),0);}
@@ -331,8 +301,8 @@ function renderDash(){
   if(al.length){
     html+='<div class="alerts">';
     al.forEach(a=>{
-      const txt=vencTxt(a.d);
-      html+=`<div class="alert ${a.sem==='red'?'red':''}">⏰ <b>${esc(a.c.nombre)}</b> ${txt} · Mín ${fmt(inView(a.c.min,a.c.moneda),DB.divisa)} · Total ${fmt(inView(a.c.total,a.c.moneda),DB.divisa)}
+      const txt=a.d<=0?'vence hoy':('vence en '+a.d+(a.d===1?' día':' días'));
+      html+=`<div class="alert ${a.sem==='red'?'red':''}">⏰ <b>${a.c.nombre}</b> ${txt} · Mín ${fmt(inView(a.c.min,a.c.moneda),DB.divisa)} · Total ${fmt(inView(a.c.total,a.c.moneda),DB.divisa)}
         <button class="x" onclick="openPago(${a.c.id})">💳</button></div>`;
     });
     html+='</div>';
@@ -366,7 +336,7 @@ function renderDash(){
       html+=`<div class="row">
         <span class="dot" style="background:${dotc}"></span>
         <span class="ic">${ic}</span>
-        <span class="info"><div class="t1">${esc(c.nombre)}</div><div class="t2">${sub2}</div></span>
+        <span class="info"><div class="t1">${c.nombre}</div><div class="t2">${sub2}</div></span>
         <span class="amt">${label}${fmt(c.saldo,c.moneda)}<small>${DB.divisa!==c.moneda?'≈ '+fmt(amtV,DB.divisa):' '}</small></span>
         ${c.tipo==='tarjeta'?`<button class="edit" onclick="openPago(${c.id})" style="margin-right:6px">💳</button>`:''}
         <button class="edit" onclick="editSaldo(${c.id})">✏️</button>
@@ -424,7 +394,7 @@ function renderResumen(){
   const ym=mesTrabajo();
   const mr=mesResumen(ym);
   const debeMes=mr.pend, totalMes=mr.facturado, pagadoMes=mr.pagado;
-  const pct=totalMes>0?Math.min(100,Math.round(pagadoMes/totalMes*100)):0;
+  const pct=totalMes>0?Math.round(pagadoMes/totalMes*100):0;
   const next=activeAlerts()[0];
   const byCat={};let totGasto=0;
   DB.movs.filter(x=>x.monto<0&&x.date.slice(0,7)===ym).forEach(x=>{
@@ -443,7 +413,7 @@ function renderResumen(){
         <div>
           <div class="bignum">${fmt(debeMes,DB.divisa)}</div>
           <div class="muted" style="font-size:13px;margin-top:3px">Pagado ${fmt(pagadoMes,DB.divisa)} de ${fmt(totalMes,DB.divisa)} (${pct}%)</div>
-          ${next?`<div style="color:${next.sem==='red'?'var(--red)':'var(--yellow)'};font-size:13px;margin-top:5px">● ${esc(next.c.nombre)} ${vencTxt(next.d)}</div>`:''}
+          ${next?`<div style="color:${next.sem==='red'?'var(--red)':'var(--yellow)'};font-size:13px;margin-top:5px">● ${next.c.nombre} ${next.d<=0?'vence hoy':'vence en '+next.d+' días'}</div>`:''}
         </div>
       </div>
     </div>
@@ -457,29 +427,23 @@ function renderResumen(){
     </div>`;
 }
 function setTab(t){resumenTab=t;renderResumen();}
-function ring(pct){const p=Math.max(0,Math.min(100,Number(pct)||0));const r=30,c=2*Math.PI*r,off=c*(1-p/100);
+function ring(pct){const r=30,c=2*Math.PI*r,off=c*(1-pct/100);
   return `<svg width="78" height="78" viewBox="0 0 78 78"><circle cx="39" cy="39" r="${r}" fill="none" stroke="var(--card)" stroke-width="9"/>
     <circle cx="39" cy="39" r="${r}" fill="none" stroke="var(--green)" stroke-width="9" stroke-linecap="round"
       stroke-dasharray="${c}" stroke-dashoffset="${off}" transform="rotate(-90 39 39)"/>
-    <text x="39" y="44" text-anchor="middle" fill="var(--txt)" font-size="16" font-weight="800">${p}%</text></svg>`;}
+    <text x="39" y="44" text-anchor="middle" fill="var(--txt)" font-size="16" font-weight="800">${pct}%</text></svg>`;}
 function catView(cats,tot){
   if(!cats.length)return '<div class="empty">Sin gastos este mes todavía.</div>';
   const donut=donutSvg(cats,tot);
   let leg='<div class="legend">';
   cats.forEach(([k,vv])=>{const pct=Math.round(vv/tot*100);
-    leg+=`<div class="legrow"><span class="sw" style="background:${CATCOLOR[k]||'#888'}"></span>${esc(k)}<span class="lp">${pct}%</span></div>`;});
+    leg+=`<div class="legrow"><span class="sw" style="background:${CATCOLOR[k]||'#888'}"></span>${k}<span class="lp">${pct}%</span></div>`;});
   leg+='</div>';
   return `<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:center">${donut}<div style="flex:1;min-width:150px">${leg}</div></div>`;
 }
 function donutSvg(cats,tot){
-  if(cats.length===1){
-    const col=CATCOLOR[cats[0][0]]||'#888';
-    return `<svg width="120" height="120" viewBox="0 0 120 120"><circle cx="60" cy="60" r="44" fill="none" stroke="${col}" stroke-width="16"/></svg>`;
-  }
   let a=-Math.PI/2,seg='';
-  cats.forEach(([k,vv])=>{const frac=vv/tot;
-    if(frac>=0.9999){seg+=`<circle cx="60" cy="60" r="44" fill="none" stroke="${CATCOLOR[k]||'#888'}" stroke-width="16"/>`;return;}
-    const a2=a+frac*2*Math.PI;
+  cats.forEach(([k,vv])=>{const frac=vv/tot,a2=a+frac*2*Math.PI;
     const x1=60+44*Math.cos(a),y1=60+44*Math.sin(a),x2=60+44*Math.cos(a2),y2=60+44*Math.sin(a2);
     const large=frac>.5?1:0;
     seg+=`<path d="M${x1} ${y1} A44 44 0 ${large} 1 ${x2} ${y2}" fill="none" stroke="${CATCOLOR[k]||'#888'}" stroke-width="16"/>`;a=a2;});
@@ -492,7 +456,7 @@ function tendView(){
   DB.movs.filter(x=>x.monto<0).forEach(x=>{const k=x.date.slice(0,7);if(k in buckets)buckets[k]+=Math.abs(inView(x.monto,x.moneda));});
   const ent=Object.entries(buckets);const max=Math.max(1,...ent.map(e=>e[1]));
   let bars='<div style="display:flex;align-items:flex-end;gap:8px;height:140px;padding-top:8px">';
-  ent.forEach(([k,vv])=>{const h=Math.round(vv/max*120);const mn=new Date(k+'-01T00:00:00').toLocaleDateString('es',{month:'short'});
+  ent.forEach(([k,vv])=>{const h=Math.round(vv/max*120);const mn=new Date(k+'-01').toLocaleDateString('es',{month:'short'});
     bars+=`<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:5px">
       <div style="font-size:10px;color:var(--muted)">${vv?Math.round(vv):''}</div>
       <div style="width:100%;height:${h}px;background:linear-gradient(180deg,var(--accent),#2a59c4);border-radius:7px 7px 0 0;min-height:3px"></div>
@@ -505,7 +469,6 @@ function tendView(){
 function renderPagos(){
   const v=document.getElementById('view-pagos');
   const ym=mesTrabajo();
-  const ymArg=esc(ym);
   const tarjetas=DB.cuentas.filter(c=>c.tipo==='tarjeta');
   let facTot=0,pagTot=0,rows='';
   tarjetas.forEach(c=>{
@@ -513,19 +476,19 @@ function renderPagos(){
     if(!fac&&pagado===0)return;
     const total=fac?fac.total:0;
     facTot+=inView(total,c.moneda);pagTot+=inView(pagado,c.moneda);
-    const estado=pagado<=0?'⚪':(total>0&&pagado+0.005>=total?'✅':'🟡');
-    const falta=r2(Math.max(0,total-pagado));
+    const estado=pagado<=0?'⚪':(total>0&&pagado>=total?'✅':'🟡');
+    const falta=Math.max(0,total-pagado);
     rows+=`<div class="row">
       <span class="ic">💳</span>
-      <span class="info"><div class="t1">${esc(c.nombre)} ${estado}</div>
+      <span class="info"><div class="t1">${c.nombre} ${estado}</div>
         <div class="t2">Factura ${fmt(total,c.moneda)} · Pagado ${fmt(pagado,c.moneda)}${falta>0?' · falta '+fmt(falta,c.moneda):''}</div></span>
-      <button class="edit" onclick="openPago(${c.id},'${ymArg}')">💳</button></div>`;
+      <button class="edit" onclick="openPago(${c.id})">💳</button></div>`;
   });
   if(!rows)rows='<div class="empty">Sin facturas ni pagos en este mes.</div>';
   const pm=DB.pagos.filter(p=>p.mes===ym).sort((a,b)=>b.id-a.id);
   let hist='';
   pm.forEach(p=>{const c=DB.cuentas.find(x=>x.id===p.cuenta_id);
-    hist+=`<div class="ocrline"><span>${fmtDate(p.fecha)} · ${c?esc(c.nombre):'—'} · ${esc(p.tipo)}</span><span style="margin-left:auto;font-weight:700">${fmt(p.monto,p.moneda)}<button class="x" style="margin-left:8px" onclick="delPago(${p.id})">🗑</button></span></div>`;});
+    hist+=`<div class="ocrline"><span>${fmtDate(p.fecha)} · ${c?c.nombre:'—'} · ${p.tipo}</span><span style="margin-left:auto;font-weight:700">${fmt(p.monto,p.moneda)}<button class="x" style="margin-left:8px" onclick="delPago(${p.id})">🗑</button></span></div>`;});
   const ppct=facTot>0?Math.min(100,Math.round(pagTot/facTot*100)):0;
   v.innerHTML=`
     <div class="card" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px">
@@ -543,22 +506,11 @@ function renderPagos(){
 }
 function delPago(pid){
   const p=DB.pagos.find(x=>x.id===pid);if(!p)return;
-  if(!confirm('¿Eliminar este pago? Si corresponde a la factura actual, el saldo volverá a subir.'))return;
+  if(!confirm('¿Eliminar este pago? El saldo de la tarjeta volverá a subir.'))return;
   const c=DB.cuentas.find(x=>x.id===p.cuenta_id);
-  if(c){
-    const mismoCiclo=p.vencSnap!=null?(c.venc===p.vencSnap):(!c.venc||c.venc.slice(0,7)===p.mes);
-    if(mismoCiclo){
-      const dS=p.deltaSaldo!=null?p.deltaSaldo:p.monto;
-      const dT=p.deltaTotal!=null?p.deltaTotal:p.monto;
-      c.saldo=r2((c.saldo||0)+dS);
-      c.total=r2((c.total||0)+dT);
-      if((c.total||0)>0){
-        if(p.prevMin!=null)c.min=r2(Math.min(c.total,Math.max(c.min||0,p.prevMin)));
-        else if(p.facturaMin)c.min=r2(Math.min(c.total,p.facturaMin));
-      }
-      if(c.venc){const k=c.id+'|'+c.venc;DB.pagados=DB.pagados.filter(x=>x!==k);}
-    }
-  }
+  if(c){c.saldo=(c.saldo||0)+p.monto;c.total=(c.total||0)+p.monto;
+    if((c.total||0)>0&&p.facturaMin)c.min=p.facturaMin;
+    if(c.venc){const k=c.id+'|'+c.venc;DB.pagados=DB.pagados.filter(x=>x!==k);}}
   DB.pagos=DB.pagos.filter(x=>x.id!==pid);save();renderAll();toast('Pago eliminado');
 }
 
@@ -568,9 +520,9 @@ function renderAjustes(){
   v.innerHTML=`
     <div class="card">
       <h3>Tasas de cambio (1 unidad → USD)</h3>
-      <div class="fld"><label>BRL → USD</label><input id="tBRL" type="number" step="0.0001" min="0.000001" value="${DB.tasas.BRL}"></div>
+      <div class="fld"><label>BRL → USD</label><input id="tBRL" type="number" step="0.0001" value="${DB.tasas.BRL}"></div>
       <div class="fld"><label>VES → USD <span class="muted">(manual: BCV o paralelo)</span></label>
-        <input id="tVES" type="number" step="0.000001" min="0.00000001" value="${DB.tasas.VES}"></div>
+        <input id="tVES" type="number" step="0.000001" value="${DB.tasas.VES}"></div>
       <button class="btn" onclick="saveTasas()">Guardar tasas</button>
       <div class="hint">Ej: si 1 USD = 5.5 BRL, entonces BRL→USD = 0.1818</div>
     </div>
@@ -592,15 +544,11 @@ function renderAjustes(){
     </div>
     <div class="hint" style="margin:0 0 10px">CuentasCRM · versión ${APP_VERSION} · datos guardados localmente en este dispositivo</div>`;
 }
-function saveTasas(){
-  const brl=parseFloat(String(document.getElementById('tBRL').value||'').replace(',','.'));
-  const ves=parseFloat(String(document.getElementById('tVES').value||'').replace(',','.'));
-  if(!Number.isFinite(brl)||!(brl>0)||!Number.isFinite(ves)||!(ves>0)){toast('Las tasas deben ser mayores a 0');return;}
-  DB.tasas.BRL=brl;DB.tasas.VES=ves;save();renderAll();toast('Tasas actualizadas');
-}
+function saveTasas(){DB.tasas.BRL=parseFloat(document.getElementById('tBRL').value)||DB.tasas.BRL;
+  DB.tasas.VES=parseFloat(document.getElementById('tVES').value)||DB.tasas.VES;save();renderAll();toast('Tasas actualizadas');}
 function setDivisa(c){DB.divisa=c;save();renderAll();}
-function exportData(){const copia=Object.assign({},DB,{pin:null});const blob=new Blob([JSON.stringify(copia,null,2)],{type:'application/json'});
-  const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download='cuentascrm_backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);}
+function exportData(){const blob=new Blob([JSON.stringify(DB,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='cuentascrm_backup.json';a.click();}
 function resetData(){if(confirm('¿Borrar todos los datos y volver al ejemplo?')){DB=structuredClone(seed);save();renderAll();}}
 
 /* ============ MODAL CUENTA ============ */
@@ -609,12 +557,12 @@ function openCuenta(id){
   const c=id?DB.cuentas.find(x=>x.id===id):{tipo:'tarjeta',pais:'BR',moneda:'BRL'};
   const isNew=!id;_tipo=c.tipo;
   document.getElementById('sheet').innerHTML=`
-    <h2>${isNew?'Nueva cuenta':'Editar '+esc(c.nombre)}</h2>
+    <h2>${isNew?'Nueva cuenta':'Editar '+c.nombre}</h2>
     <div class="seg" id="segTipo">
       <button class="${c.tipo==='tarjeta'?'on':''}" onclick="pickTipo('tarjeta')">💳 Tarjeta</button>
       <button class="${c.tipo==='banco'?'on':''}" onclick="pickTipo('banco')">🏦 Cuenta banco</button>
     </div>
-    <div class="fld"><label>Nombre</label><input id="fNombre" value="${esc(c.nombre||'')}" placeholder="Nubank, Amex..."></div>
+    <div class="fld"><label>Nombre</label><input id="fNombre" value="${c.nombre||''}" placeholder="Nubank, Amex..."></div>
     <div class="two">
       <div class="fld"><label>País</label><select id="fPais" onchange="autoMoneda()">
         ${Object.keys(PAISES).map(p=>`<option value="${p}" ${c.pais===p?'selected':''}>${PAISES[p].f} ${PAISES[p].n}</option>`).join('')}</select></div>
@@ -622,14 +570,14 @@ function openCuenta(id){
         <input id="fMoneda" value="${PAISES[c.pais||'BR'].cur}" readonly style="opacity:.65;cursor:not-allowed"></div>
     </div>
     <div class="fld"><label id="lblSaldo">${c.tipo==='tarjeta'?'Saldo que debes':'Saldo disponible'}</label>
-      <input id="fSaldo" type="number" step="0.01" inputmode="decimal" value="${c.saldo??''}"></div>
+      <input id="fSaldo" type="number" inputmode="decimal" value="${c.saldo??''}"></div>
     <div id="tarjetaFields" style="${c.tipo==='banco'?'display:none':''}">
       <div class="two">
-        <div class="fld"><label>Cupo total</label><input id="fCupo" type="number" step="0.01" value="${c.cupo??''}"></div>
-        <div class="fld"><label>Pago mínimo</label><input id="fMin" type="number" step="0.01" value="${c.min??''}"></div>
+        <div class="fld"><label>Cupo total</label><input id="fCupo" type="number" value="${c.cupo??''}"></div>
+        <div class="fld"><label>Pago mínimo</label><input id="fMin" type="number" value="${c.min??''}"></div>
       </div>
       <div class="two">
-        <div class="fld"><label>Total a pagar</label><input id="fTotal" type="number" step="0.01" value="${c.total??''}"></div>
+        <div class="fld"><label>Total a pagar</label><input id="fTotal" type="number" value="${c.total??''}"></div>
         <div class="fld"><label>Vence</label><input id="fVenc" type="date" value="${c.venc||''}"></div>
       </div>
     </div>
@@ -645,54 +593,37 @@ function autoMoneda(){const p=document.getElementById('fPais').value;document.ge
 function saveCuenta(id){
   const tipo=_tipo||'tarjeta';
   const o={
-    nombre:(document.getElementById('fNombre').value||'').trim()||'Sin nombre',
+    nombre:document.getElementById('fNombre').value||'Sin nombre',
     tipo, pais:document.getElementById('fPais').value, moneda:PAISES[document.getElementById('fPais').value].cur,
-    saldo:r2(parseFloat(document.getElementById('fSaldo').value)||0),
-    cupo:tipo==='tarjeta'?r2(parseFloat(document.getElementById('fCupo').value)||0):0,
-    min:tipo==='tarjeta'?r2(parseFloat(document.getElementById('fMin').value)||0):0,
-    total:tipo==='tarjeta'?r2(parseFloat(document.getElementById('fTotal').value)||0):0,
+    saldo:parseFloat(document.getElementById('fSaldo').value)||0,
+    cupo:tipo==='tarjeta'?(parseFloat(document.getElementById('fCupo').value)||0):0,
+    min:tipo==='tarjeta'?(parseFloat(document.getElementById('fMin').value)||0):0,
+    total:tipo==='tarjeta'?(parseFloat(document.getElementById('fTotal').value)||0):0,
     venc:tipo==='tarjeta'?(document.getElementById('fVenc').value||null):null
   };
-  let targetId=id;
-  if(id){const ex=DB.cuentas.find(x=>x.id===id);if(ex)Object.assign(ex,o);}
-  else{o.id=Date.now();targetId=o.id;DB.cuentas.push(o);}
-  if(tipo==='tarjeta'&&o.total>0&&o.venc){
-    const k=targetId+'|'+o.venc;
-    DB.pagados=DB.pagados.filter(x=>x!==k);
-  }
+  if(id){Object.assign(DB.cuentas.find(x=>x.id===id),o);}else{o.id=Date.now();DB.cuentas.push(o);}
   _tipo=null;save();closeSheet();renderAll();
 }
-function delCuenta(id){
-  if(confirm('¿Eliminar esta cuenta y sus pagos asociados?')){
-    DB.cuentas=DB.cuentas.filter(x=>x.id!==id);
-    DB.pagos=DB.pagos.filter(p=>p.cuenta_id!==id);
-    DB.pagados=DB.pagados.filter(k=>!String(k).startsWith(id+'|'));
-    save();closeSheet();renderAll();
-  }
-}
+function delCuenta(id){if(confirm('¿Eliminar esta cuenta?')){DB.cuentas=DB.cuentas.filter(x=>x.id!==id);save();closeSheet();renderAll();}}
 
 function editSaldo(id){
-  const c=DB.cuentas.find(x=>x.id===id);if(!c)return;
+  const c=DB.cuentas.find(x=>x.id===id);
   document.getElementById('sheet').innerHTML=`
-    <h2>${esc(c.nombre)}</h2>
-    <div class="fld"><label>${c.tipo==='tarjeta'?'Saldo que debes ahora':'Saldo disponible'} (${esc(c.moneda)})</label>
-      <input id="qSaldo" type="number" step="0.01" inputmode="decimal" value="${c.saldo}" style="font-size:22px;font-weight:800"></div>
+    <h2>${c.nombre}</h2>
+    <div class="fld"><label>${c.tipo==='tarjeta'?'Saldo que debes ahora':'Saldo disponible'} (${c.moneda})</label>
+      <input id="qSaldo" type="number" inputmode="decimal" value="${c.saldo}" style="font-size:22px;font-weight:800"></div>
     <button class="btn" onclick="quickSave(${id})">Actualizar saldo</button>
     <button class="btn ghost" onclick="openCuenta(${id})">Editar todos los detalles</button>
     <button class="btn ghost" onclick="closeSheet()">Cancelar</button>`;
   openSheet();
   setTimeout(()=>{const i=document.getElementById('qSaldo');if(i){i.focus();i.select();}},120);
 }
-function quickSave(id){const c=DB.cuentas.find(x=>x.id===id);if(!c)return;c.saldo=r2(parseFloat(document.getElementById('qSaldo').value)||0);
-  if(c.tipo==='tarjeta'&&c.total<c.saldo){c.total=c.saldo;if(c.venc){const k=c.id+'|'+c.venc;DB.pagados=DB.pagados.filter(x=>x!==k);}}
-  save();closeSheet();renderAll();}
+function quickSave(id){const c=DB.cuentas.find(x=>x.id===id);c.saldo=parseFloat(document.getElementById('qSaldo').value)||0;
+  if(c.tipo==='tarjeta'&&c.total<c.saldo)c.total=c.saldo;save();closeSheet();renderAll();}
 
 /* ============ SHEET ============ */
 function openSheet(){document.getElementById('scrim').classList.add('open');}
-function closeSheet(){
-  if(_pwResolve){const r=_pwResolve;_pwResolve=null;r(null);}
-  document.getElementById('scrim').classList.remove('open');
-}
+function closeSheet(){document.getElementById('scrim').classList.remove('open');}
 document.getElementById('scrim').addEventListener('click',e=>{if(e.target.id==='scrim')closeSheet();});
 
 /* ============ PIN ============ */
@@ -711,7 +642,7 @@ function savePin(){const a=document.getElementById('p1').value,b=document.getEle
   if(a!==b){toast('Los PIN no coinciden');return;}DB.pin=a;save();closeSheet();toast('PIN guardado');}
 function removePin(){DB.pin=null;save();closeSheet();toast('PIN eliminado');}
 
-let pinBuffer='',pinTimer=null;
+let pinBuffer='';
 function buildKeys(){
   const k=document.getElementById('keys');k.innerHTML='';
   ['1','2','3','4','5','6','7','8','9','','0','⌫'].forEach(d=>{
@@ -720,10 +651,9 @@ function buildKeys(){
     b.onclick=()=>pinPress(d);k.appendChild(b);});
 }
 function pinPress(d){
-  if(pinTimer){clearTimeout(pinTimer);pinTimer=null;}
   if(d==='⌫'){pinBuffer=pinBuffer.slice(0,-1);}else if(pinBuffer.length<4){pinBuffer+=d;}
   updateDots();
-  if(pinBuffer.length===4){pinTimer=setTimeout(()=>{pinTimer=null;checkPin();},150);}
+  if(pinBuffer.length===4){setTimeout(checkPin,150);}
 }
 function updateDots(){document.querySelectorAll('#dots i').forEach((el,i)=>el.classList.toggle('f',i<pinBuffer.length));}
 function checkPin(){
@@ -774,7 +704,7 @@ function openOcr(){
   openSheet();
   document.getElementById('ocrFile').onchange=handleOcrFile;
 }
-function ocrStatus(m){const el=document.getElementById('ocrStatus');if(el)el.innerHTML=`<div class="spin"></div><div class="hint">${esc(m)}</div>`;}
+function ocrStatus(m){const el=document.getElementById('ocrStatus');if(el)el.innerHTML=`<div class="spin"></div><div class="hint">${m}</div>`;}
 function ocrStatusSheet(){document.getElementById('sheet').innerHTML='<h2>📄 Leer estado de cuenta</h2><div id="ocrStatus"></div>';}
 let _pwResolve=null;
 async function loadPdfDoc(buf,password){
@@ -804,7 +734,7 @@ async function handleOcrFile(e){
     ocrStatus('Cargando motor de lectura…');
     await ensureOcrLibs();
     let text='';
-    if(f.type==='application/pdf'||/\.pdf$/i.test(f.name||'')){
+    if(f.type==='application/pdf'){
       const buf=await f.arrayBuffer();
       let pdf=null,pwd='';
       while(!pdf){
@@ -834,9 +764,7 @@ async function imgOcr(f){
   return r.data.text;
 }
 function ocrNum(s){
-  if(!s)return null;
-  const neg=/^\s*-/.test(String(s));
-  s=String(s).replace(/[^\d.,]/g,'');if(!s)return null;
+  if(!s)return null;s=s.replace(/[^\d.,]/g,'');if(!s)return null;
   const hasC=s.includes(','),hasD=s.includes('.');
   if(hasC&&hasD){
     if(s.lastIndexOf(',')>s.lastIndexOf('.'))s=s.replace(/\./g,'').replace(',','.'); // 1.234,56
@@ -850,11 +778,11 @@ function ocrNum(s){
     else if(p[1]&&p[1].length===3)s=s.replace(/\./g,'');       // 1.250 -> miles
     // else decimal normal (450.00)
   }
-  const v=parseFloat(s);return isNaN(v)?null:(neg?-v:v);
+  const v=parseFloat(s);return isNaN(v)?null:v;
 }
 function findAmount(text,labels){
   for(const lb of labels){
-    const re=new RegExp(lb+'[^\\d\\-]{0,45}(\\-?[\\d][\\d.,]*)','i');
+    const re=new RegExp(lb+'[^\\d\\-]{0,45}(\\-?[\\d][\\d.,]{1,})','i');
     const mm=text.match(re);if(mm){const n=ocrNum(mm[1]);if(n!==null)return n;}
   }return null;
 }
@@ -864,16 +792,13 @@ function findDate(text,labels){
     const mm=text.match(re);if(mm){const iso=toISO(mm[1],mm[2],mm[3]);if(iso)return iso;}
   }return null;
 }
-const MESES={ene:1,jan:1,feb:2,fev:2,mar:3,abr:4,apr:4,may:5,mai:5,jun:6,jul:7,ago:8,aug:8,sep:9,set:9,oct:10,out:10,nov:11,dic:12,dec:12,dez:12};
+const MESES={ene:1,jan:1,feb:2,mar:3,abr:4,apr:4,may:5,mai:5,jun:6,jul:7,ago:8,aug:8,sep:9,set:9,oct:10,nov:11,dic:12,dec:12};
 function toISO(d,mo,y){
-  d=parseInt(d,10);let mm,monthWord=false;
-  if(/^\d+$/.test(mo))mm=parseInt(mo,10);
-  else{mm=MESES[mo.slice(0,3).toLowerCase()];if(!mm)return null;monthWord=true;}
-  y=parseInt(y,10);if(y<100)y+=2000;
+  d=parseInt(d);let mm,monthWord=false;
+  if(/^\d+$/.test(mo))mm=parseInt(mo);else{mm=MESES[mo.slice(0,3).toLowerCase()]||1;monthWord=true;}
+  y=parseInt(y);if(y<100)y+=2000;
   if(!monthWord&&mm>12&&d<=12){const t=d;d=mm;mm=t;} // formato mm/dd (US)
-  if(d<1||d>31||mm<1||mm>12||y<2000||y>2100)return null;
-  const dt=new Date(Date.UTC(y,mm-1,d,12,0,0));
-  if(dt.getUTCFullYear()!==y||dt.getUTCMonth()+1!==mm||dt.getUTCDate()!==d)return null;
+  if(d<1||d>31||mm<1||mm>12)return null;
   return y+'-'+String(mm).padStart(2,'0')+'-'+String(d).padStart(2,'0');
 }
 function allDates(text){
@@ -912,11 +837,11 @@ function showOcrConfirm(p,fname){
   ].filter(Boolean).join('');
   document.getElementById('sheet').innerHTML=`
     <h2>Confirma lo detectado</h2>
-    <p class="muted" style="font-size:12px;margin:0 0 10px">${esc(fname||'')} ${p.nombre?'· Banco: <b>'+esc(p.nombre)+'</b>':''}</p>
+    <p class="muted" style="font-size:12px;margin:0 0 10px">${fname||''} ${p.nombre?'· Banco: <b>'+p.nombre+'</b>':''}</p>
     ${detd?`<div class="card" style="padding:8px 12px;margin-bottom:12px">${detd}</div>`:'<div class="hint" style="color:var(--yellow);margin-bottom:10px">No reconocí los campos automáticamente. Ingrésalos a mano.</div>'}
     <div class="fld"><label>Aplicar a la tarjeta</label>
       <select id="ocAcc">
-        ${tarjetas.map(c=>`<option value="${c.id}" ${guessId===c.id?'selected':''}>${PAISES[c.pais].f} ${esc(c.nombre)} (${esc(c.moneda)})</option>`).join('')}
+        ${tarjetas.map(c=>`<option value="${c.id}" ${guessId===c.id?'selected':''}>${PAISES[c.pais].f} ${c.nombre} (${c.moneda})</option>`).join('')}
         <option value="new">➕ Crear tarjeta nueva…</option>
       </select></div>
     <div class="two">
@@ -931,8 +856,8 @@ function showOcrConfirm(p,fname){
 }
 function applyOcr(){
   const sel=document.getElementById('ocAcc').value;
-  const total=r2(parseFloat(document.getElementById('ocTotal').value)||0);
-  const min=r2(parseFloat(document.getElementById('ocMin').value)||0);
+  const total=parseFloat(document.getElementById('ocTotal').value)||0;
+  const min=parseFloat(document.getElementById('ocMin').value)||0;
   const venc=document.getElementById('ocVenc').value||null;
   if(sel==='new'){
     closeSheet();openCuenta();
@@ -941,10 +866,7 @@ function applyOcr(){
     return;
   }
   const c=DB.cuentas.find(x=>x.id==sel);
-  if(c){
-    c.total=total;c.min=min;if(venc)c.venc=venc;c.saldo=total;
-    if(total>0&&c.venc){const k=c.id+'|'+c.venc;DB.pagados=DB.pagados.filter(x=>x!==k);}
-  }
+  if(c){c.total=total;c.min=min;if(venc)c.venc=venc;c.saldo=total;}
   save();closeSheet();renderAll();toast('Estado de cuenta aplicado a '+(c?c.nombre:''));
 }
 
